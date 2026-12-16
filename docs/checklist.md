@@ -111,8 +111,12 @@ star
 ```
 $ cat readtest.txt
 secret
+$ ls -l readonly.txt
+-r--r--r-- 1 star star 5 Dec 13 03:03 readonly.txt
 $ echo "add" >> readonly.txt
 -bash: readonly.txt: Permission denied
+$ cat readonly.txt
+test
 $ ./run.sh
 star
 $ ls /srv/practice/shared
