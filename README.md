@@ -12,7 +12,7 @@
 5. [트러블슈팅](#5-트러블슈팅)
 6. [검증 방법](#6-검증-방법)
 7. [재현 방법](#7-재현-방법)
-8. [AI 활용과 내 판단](#8-ai-활용과-내-판단)
+8. [판단과 설명](#8-판단과-설명)
 9. [이 미션에서 배운 것](#9-이-미션에서-배운-것)
 
 ## 1. 제출물
@@ -175,7 +175,122 @@ kill <root sleep의 PID>       # Operation not permitted
 - run.sh는 계정 이름을 출력하는 2줄 셸 파일이다 (failure-recovery 1-1).
 - 상세 명령과 출력은 docs 문서에 있다.
 
-## 8. 이 미션에서 배운 것
+## 8. 판단과 설명
+
+### 8-1. 왜 계정마다가 아니라 그룹으로 권한을 주나
+
+shared 디렉토리는 계정 하나하나에 권한을 주지 않고, **그룹 devteam**에 권한을 주고 필요한 계정을 그룹에 넣었다.
+
+- **관리가 한 곳에서 끝난다.** 디렉토리 권한(`drwxrwx--- star devteam`)은 그대로 두고, 사람이 들어오고 나갈 때는 **그룹 소속만** 바꾸면 된다.
+- **사람이 늘어도 할 일이 늘지 않는다.** 계정마다 권한을 주면 사람 수 × 디렉토리 수만큼 설정이 필요하지만, 그룹이면 사람 한 명당 명령 한 줄이다.
+- **누가 접근하는지 한 번에 보인다.** `getent group devteam` 한 줄로 팀 구성원을 확인할 수 있다.
+
+새 팀원 newdev가 들어왔다 나가는 상황을 직접 해 봤다. shared의 권한은 한 번도 바꾸지 않았다.
+```
+$ sudo useradd -m -s /bin/bash newdev
+$ sudo -u newdev touch /srv/practice/shared/newdev.txt
+touch: cannot touch '/srv/practice/shared/newdev.txt': Permission denied     ← 팀 아님: 기타 ---
+$ sudo usermod -aG devteam newdev                                             ← 팀에 넣기 한 줄
+$ sudo -u newdev touch /srv/practice/shared/newdev.txt                        ← 성공: 그룹 rwx
+$ sudo gpasswd -d newdev devteam                                              ← 팀에서 빼기 한 줄
+Removing user newdev from group devteam
+$ sudo -u newdev touch /srv/practice/shared/newdev2.txt
+touch: cannot touch '/srv/practice/shared/newdev2.txt': Permission denied    ← 다시 거부
+$ rm -f /srv/practice/shared/newdev.txt
+$ sudo userdel -r newdev                                                      ← 실험 계정 정리
+```
+```
+$ getent group sudo devteam
+sudo:x:27:star
+devteam:x:1001:devuser
+```
+
+### 8-2. 왜 이 명령을 골랐나, 다른 방법은
+
+| 한 일 | 내가 쓴 명령 | 고른 이유 | 다른 방법 (직접 확인) |
+|---|---|---|---|
+| 디렉토리 권한 보기 | `ls -ld 디렉토리` | `-d`가 없으면 디렉토리 **안의 목록**이 나와서, 디렉토리 **자신**의 권한을 보려고 | `stat -c '%A %U %G %n' /srv/practice` → `drwxr-xr-x star star /srv/practice` (필요한 칸만) |
+| 그룹 소속 보기 | `id 계정` | uid, 기본 그룹(gid), 속한 그룹 번호까지 한 번에 보여서 | `groups devuser` → `devuser : devuser devteam` (이름만) |
+| 2차 삭제 전 디렉토리 w 빼기 | `chmod u-w /srv/practice` | **소유자 자리의 w 하나만** 바꿔서 1차와의 차이를 딱 하나로 만들려고 | `chmod 555` — 아래처럼 세 자리를 전부 덮어써서 그룹 w까지 빠짐 |
+| 444 파일 지우기 | `rm -f` | 444 파일은 `rm`이 "쓰기 보호된 파일을 지울까요?"라고 묻는데, 이건 거부가 아니라 확인 질문이라 묻지 않고 바로 시도하려고 | `rm` 후 질문에 `y` |
+| 다른 계정으로 확인 | `su - 계정` | 그 계정으로 **로그인한 상태**에서 여러 명령을 이어서 확인하려고 | `sudo -u 계정 명령` — 명령 **하나만** 그 계정으로 (거부 뒤 확인, 추가 실험에 사용) |
+| 프로세스 실행 계정 보기 | `ps -eo user:20,pid,comm` | 필요한 칸(계정, 번호, 이름)만 보고, `guestuser`처럼 8자가 넘는 이름이 잘리지 않게 `:20`으로 넓히려고 | — |
+
+`chmod u-w`와 `chmod 555`의 차이
+```
+$ mkdir ch1 ch2
+$ chmod u-w ch1
+$ chmod 555 ch2
+$ ls -ld ch1 ch2
+dr-xrwxr-x 2 star star 4096 Dec 16 10:55 ch1      ← 소유자 w만 빠짐
+dr-xr-xr-x 2 star star 4096 Dec 16 10:55 ch2      ← 그룹 w까지 빠짐
+$ rmdir ch1 ch2
+```
+
+### 8-3. sudo를 써야 하는 곳과 쓰면 안 되는 곳
+
+sudo는 바로 뒤의 명령 **하나만** root로 실행한다. 이번 미션은 **일반 계정이 거부당하는 것**을 관찰하는 실습이라, 관리 작업에만 sudo를 썼다.
+
+| sudo를 쓴 곳 (관리 작업) | 왜 필요했나 |
+|---|---|
+| `sudo mkdir /srv/practice` | /srv는 root 소유라 star에게 디렉토리 w가 없음 (`mkdir: ... Permission denied` 확인) |
+| `sudo chown star:star /srv/practice` | 소유자 바꾸기는 root만 가능 |
+| `sudo groupadd`, `sudo useradd`, `sudo usermod`, `sudo passwd` | 계정·그룹 관리는 root만 가능 |
+| `sudo chgrp devteam shared` | star는 devteam이 아니라 sudo 없이는 `Operation not permitted` |
+| `sudo kill 450` | root가 실행한 프로세스는 root만 멈출 수 있음 |
+
+| sudo를 쓰면 안 되는 곳 | 왜 |
+|---|---|
+| 444 파일 삭제 1차·2차 | root는 디렉토리에 w가 없어도 지울 수 있어서 **1차와 2차의 결과가 같아져** 실험이 성립하지 않음 |
+| 읽기 거부, 디렉토리 진입 거부 재현 | root는 r·x 검사를 통과해서 **거부 자체가 생기지 않음** |
+| devuser·guestuser 접근 확인 | 확인하려는 건 **그 계정의 권한**이라 root로 하면 의미가 없음 (`sudo -u 계정`은 root가 아니라 그 계정으로 실행) |
+| 내 파일·디렉토리의 `chmod` | 소유자인 star가 할 수 있는 일이라 sudo가 필요 없음 |
+| 앱이나 평소 명령 실행 | root로 실행한 프로세스는 거의 모든 파일을 건드릴 수 있고 일반 계정이 멈출 수도 없음 (8-4) |
+
+### 8-4. 권한을 너무 많이 주면 생기는 위험과 점검하는 곳
+
+**위험 1. 아무나 만들고 지울 수 있다 (777)**
+일부러 모두에게 rwx를 준 디렉토리를 만들었더니, 그룹 밖 guestuser도 파일을 만들었다. 디렉토리의 w는 "안에 만들기·지우기"라서, 기타 자리에 w가 있으면 누구나 남의 파일을 지울 수도 있다.
+```
+$ mkdir danger
+$ chmod 777 danger
+$ ls -ld danger
+drwxrwxrwx 2 star star 4096 Dec 16 10:55 danger
+$ sudo -u guestuser touch /srv/practice/danger/hack.txt
+$ ls -l danger
+-rw-rw-r-- 1 guestuser guestuser 0 Dec 16 10:56 hack.txt
+$ rm -rf danger                                   ← 실험 뒤 정리
+```
+(중간의 `find` 점검과 정리 과정은 아래 '점검하는 곳'에 따로 적었다)
+
+**위험 2. root로 실행한 프로세스는 막을 수 없다**
+sudo로 띄운 sleep은 일반 계정이 멈출 수 없었다. 앱을 root로 실행하면 그 앱이 잘못 동작해도 일반 계정은 멈추지 못하고, 앱은 거의 모든 파일을 건드릴 수 있다.
+```
+$ kill 450
+-bash: kill: (450) - Operation not permitted
+```
+
+**위험 3. sudo 그룹에 들어간 계정은 무엇이든 할 수 있다**
+sudo 그룹 계정은 `sudo`로 root 권한을 쓸 수 있으므로, 필요한 계정만 넣어야 한다.
+
+**점검하는 곳**
+| 점검 | 명령 | 내 결과 |
+|---|---|---|
+| 기타 자리에 w가 열린 파일·디렉토리 | `find /srv/practice -perm -o=w` | danger가 있을 때 `/srv/practice/danger` → 지운 뒤 **아무것도 안 나옴** |
+| 디렉토리의 소유자·그룹·권한 | `ls -ld 디렉토리` | `/srv/practice` 755, `shared` 770 |
+| sudo를 쓸 수 있는 계정 | `getent group sudo` | `sudo:x:27:star` (star뿐) |
+| 그룹 구성원 | `getent group devteam` | `devteam:x:1001:devuser` |
+| root로 돌고 있는 프로세스 | `ps -eo user:20,pid,comm` | 실습 때 `root 450 sleep` 확인 → `sudo kill`로 정리 |
+
+```
+$ find /srv/practice -perm -o=w
+/srv/practice/danger
+$ rm -rf danger
+$ find /srv/practice -perm -o=w
+$
+```
+
+## 9. 이 미션에서 배운 것
 
 입학연수 때 간단하게 배운 권한에 대해 깊게 배울 수 있어 좋았다. 앞으로 우리가 해야 하는 과정에 이 권한 설정이 얼마나 중요한지, 그리고 어떻게 해야 하는지 여러 실습을 통해 겪어 볼 수 있었다. 특히 아래 세 가지가 기억에 남는다.
 
